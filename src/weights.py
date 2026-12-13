@@ -168,7 +168,8 @@ def download_weight_from_source(source: str, dest_path: Path) -> Path:
             except ImportError as exc:
                 raise RuntimeError("Pustaka gdown belum terpasang. Jalankan pip install gdown.") from exc
             url = f"https://drive.google.com/uc?id={gdrive_id}"
-            result = gdown.download(url=url, output=str(tmp_path), quiet=True, fuzzy=True)
+            # Gunakan argumen inti (url, output, quiet) agar kompatibel di semua versi gdown.
+            result = gdown.download(url, str(tmp_path), quiet=True)
             if not result or not tmp_path.is_file():
                 raise RuntimeError(
                     "Unduhan Google Drive gagal. Pastikan izin file diatur ke Anyone with the link."

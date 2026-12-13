@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -28,7 +30,7 @@ from src.inference import (
     letterbox_square,
     prep_crop_shape,
 )
-from src.weights import extract_gdrive_id, resolve_local_weights
+from src.weights import download_weight_from_source, extract_gdrive_id, resolve_local_weights
 
 
 class TestBenchmarkData(unittest.TestCase):
@@ -85,6 +87,33 @@ class TestWeightResolver(unittest.TestCase):
             res_valid = resolve_local_weights(root)
             self.assertEqual(res_valid.yolo_path, fake_html)
             self.assertEqual(res_valid.effnet_path, eff_file)
+
+    def test_download_weight_from_gdrive_does_not_pass_fuzzy_kwarg(self) -> None:
+        calls: list[tuple[str, str, bool]] = []
+
+        def fake_download(url: str, output: str, quiet: bool = False) -> str:
+            calls.append((url, output, quiet))
+            Path(output).write_bytes(b"\x80\x04\x95" + b"\x00" * 150_000)
+            return output
+
+        fake_gdown = types.SimpleNamespace(download=fake_download)
+        prev = sys.modules.get("gdown")
+        sys.modules["gdown"] = fake_gdown
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "best.pt"
+                sample_id = "1toT_v_6u7xYEyFeglqrYcLxkR0TLKFiu"
+                saved = download_weight_from_source(sample_id, dest)
+                self.assertEqual(saved, dest)
+                self.assertTrue(dest.is_file())
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], f"https://drive.google.com/uc?id={sample_id}")
+                self.assertTrue(calls[0][2])
+        finally:
+            if prev is None:
+                sys.modules.pop("gdown", None)
+            else:
+                sys.modules["gdown"] = prev
 
 
 class TestOpenSetGatesAndPreprocessing(unittest.TestCase):
