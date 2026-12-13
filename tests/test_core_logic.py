@@ -33,6 +33,23 @@ from src.inference import (
 from src.weights import download_weight_from_source, extract_gdrive_id, resolve_local_weights
 
 
+class TestThemeHtmlSanitizer(unittest.TestCase):
+    def test_compact_html_strips_indentation_and_blank_lines(self) -> None:
+        from src.theme import compact_html
+
+        raw = """
+        <div class="banana-metric-grid">
+            <div class="banana-metric-card">A</div>
+
+            <div class="banana-metric-card">B</div>
+        </div>
+        """
+        cleaned = compact_html(raw)
+        self.assertNotIn("\n\n", cleaned)
+        for line in cleaned.splitlines():
+            self.assertFalse(line.startswith(" "), f"Unexpected leading space: {line!r}")
+
+
 class TestBenchmarkData(unittest.TestCase):
     def test_polygon_totals_match_audit(self) -> None:
         total = sum(int(row["Poligon"]) for row in CLASS_DISTRIBUTION_ROWS)

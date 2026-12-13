@@ -485,12 +485,21 @@ textarea:focus-visible,
 """.strip()
 
 
+def compact_html(markup: str) -> str:
+    """Hapus indentasi dan baris kosong agar CommonMark Streamlit tidak merender HTML sebagai blok kode."""
+    return "\n".join(line.strip() for line in markup.splitlines() if line.strip())
+
+
+def _render_html(markup: str) -> None:
+    st.markdown(compact_html(markup), unsafe_allow_html=True)
+
+
 def inject_banana_theme() -> None:
     st.markdown(THEME_CSS, unsafe_allow_html=True)
 
 
 def render_hero_header() -> None:
-    st.markdown(
+    _render_html(
         f"""
         <header class="banana-hero" role="banner">
           {BANANA_EMBLEM_SVG}
@@ -503,8 +512,7 @@ def render_hero_header() -> None:
             </p>
           </div>
         </header>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
@@ -523,13 +531,15 @@ def render_ripeness_legend() -> None:
             </div>
             """
         )
-    st.markdown(f'<section class="ripeness-strip" aria-label="Skala empat fase kematangan pisang">{"".join(cards)}</section>', unsafe_allow_html=True)
+    _render_html(
+        f'<section class="ripeness-strip" aria-label="Skala empat fase kematangan pisang">{"".join(cards)}</section>'
+    )
 
 
 def render_weight_status_row(label: str, ready: bool, source_text: str) -> None:
     badge_cls = "ready" if ready else "missing"
     badge_txt = "Siap" if ready else "Belum Ada"
-    st.markdown(
+    _render_html(
         f"""
         <div class="weight-status-row">
           <div>
@@ -538,8 +548,7 @@ def render_weight_status_row(label: str, ready: bool, source_text: str) -> None:
           </div>
           <span class="weight-badge {badge_cls}">{badge_txt}</span>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
@@ -556,7 +565,7 @@ def render_metric_cards(items: list[dict[str, str]]) -> None:
             </div>
             """
         )
-    st.markdown(f'<div class="banana-metric-grid">{"".join(parts)}</div>', unsafe_allow_html=True)
+    _render_html(f'<div class="banana-metric-grid">{"".join(parts)}</div>')
 
 
 def render_callout(title: str, body_html: str, variant: str = "default") -> None:
@@ -565,14 +574,13 @@ def render_callout(title: str, body_html: str, variant: str = "default") -> None
         cls += " is-error"
     elif variant == "warn":
         cls += " is-warn"
-    st.markdown(
+    _render_html(
         f"""
         <div class="{cls}" role="status">
           <h4>{html.escape(title)}</h4>
           {body_html}
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 
@@ -601,4 +609,4 @@ def render_limitations_cards(limitations: list[dict[str, str]]) -> None:
         """
         for item in limitations
     )
-    st.markdown(f'<div class="banana-limitation-grid">{cards}</div>', unsafe_allow_html=True)
+    _render_html(f'<div class="banana-limitation-grid">{cards}</div>')
