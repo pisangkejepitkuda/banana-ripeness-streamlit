@@ -42,6 +42,12 @@ from src.inference import (
     render_gradcam_overlay,
     run_inference_pipeline,
 )
+from src.live_camera import (
+    LiveBananaProcessor,
+    build_media_constraints,
+    build_rtc_configuration,
+    check_webrtc_available,
+)
 from src.theme import (
     inject_banana_theme,
     render_callout,
@@ -68,6 +74,17 @@ MODE_OPTIONS: dict[str, str] = {
     "Dual-Model + Open-Set Gate Lengkap": "full",
     "Dual-Model Tanpa Frozen Gate": "dual_no_gate",
     "YOLO26s-seg Saja (Hemat RAM)": "yolo_only",
+}
+
+LIVE_MODE_OPTIONS: dict[str, str] = {
+    "YOLO26s-seg Live (Cepat di CPU Cloud)": "yolo_only",
+    "Dual-Model Tanpa Frozen Gate": "dual_no_gate",
+    "Dual-Model + Open-Set Gate Lengkap": "full",
+}
+
+CAMERA_FACING_OPTIONS: dict[str, str] = {
+    "Kamera Belakang (HP / Lingkungan)": "environment",
+    "Kamera Depan (Laptop / Webcam)": "user",
 }
 
 st.set_page_config(
@@ -321,137 +338,7 @@ def _render_missing_weights_notice(missing_names: list[str]) -> None:
     )
 
 
-def _render_detection_tab(
-    resolution: WeightResolution,
-    mode_key: str,
-    conf_thres: float,
-    iou_thres: float,
-) -> None:
-    missing: list[str] = []
-    if resolution.yolo_path is None:
-        missing.append("best.pt")
-    if mode_key in ("full", "dual_no_gate") and resolution.effnet_path is None:
-        missing.append("tf_efficientnetb0_5cls_v3_best.keras")
-
-    if missing:
-        _render_missing_weights_notice(missing)
-
-    source_choice = st.radio(
-        "Pilih Sumber Citra",
-        options=["Unggah Foto", "Kamera Langsung"],
-        horizontal=True,
-        key="input_source_radio",
-    )
-
-    raw_bytes: bytes | None = None
-    source_name = "kamera_pisang.png"
-    if source_choice == "Unggah Foto":
-        uploaded = st.file_uploader(
-            "Unggah foto buah atau sisir pisang (JPG, PNG, WEBP)",
-            type=["jpg", "jpeg", "png", "webp"],
-            key="banana_photo_uploader",
-        )
-        if uploaded is not None:
-            raw_bytes = uploaded.getvalue()
-            source_name = uploaded.name
-    else:
-        cam_photo = st.camera_input(
-            "Arahkan kamera ke buah pisang dengan pencahayaan terang",
-            key="banana_camera_input",
-        )
-        if cam_photo is not None:
-            raw_bytes = cam_photo.getvalue()
-            source_name = "tangkapan_kamera.png"
-
-    if raw_bytes is None:
-        render_callout(
-            "Belum Ada Foto yang Dipilih",
-            """
-            <p style="margin:0;">
-              Unggah foto pisang atau ambil gambar langsung dari kamera untuk memulai deteksi.
-              Untuk hasil terbaik, gunakan pencahayaan ruangan atau siang hari yang merata dan hindari memotret ulang layar ponsel.
-            </p>
-            """,
-        )
-        return
-
-    try:
-        rgb_input = _decode_image_rgb(raw_bytes)
-    except ValueError as exc:
-        render_callout("Gagal Membaca Gambar", f"<p style='margin:0;'>{html.escape(str(exc))}</p>", variant="error")
-        return
-
-    col_prev, col_act = st.columns([1.4, 1.0], gap="large")
-    with col_prev:
-        st.image(
-            rgb_input,
-            caption=f"Citra Input: {source_name} ({rgb_input.shape[1]} x {rgb_input.shape[0]} px)",
-            use_container_width=True,
-        )
-    with col_act:
-        st.markdown("#### Siap Dianalisis")
-        st.write(
-            f"Mode aktif: **{next(k for k, v in MODE_OPTIONS.items() if v == mode_key)}** "
-            f"(Confidence `{conf_thres:.2f}`, IoU `{iou_thres:.2f}`)."
-        )
-        run_clicked = st.button(
-            "Analisis Kematangan Pisang",
-            type="primary",
-            disabled=bool(missing),
-            use_container_width=True,
-        )
-        if missing:
-            st.caption("Tombol aktif setelah file bobot yang dibutuhkan tersedia di sidebar.")
-
-    image_sig = hashlib.sha256(raw_bytes).hexdigest()[:16]
-    run_sig = f"{image_sig}:{mode_key}:{conf_thres:.2f}:{iou_thres:.2f}"
-
-    if run_clicked and not missing and resolution.yolo_path is not None:
-        try:
-            with st.spinner("Memuat model terlatih ke memori (cache)..."):
-                yolo_model = _cached_yolo(str(resolution.yolo_path))
-                coco_bundle = _cached_coco_gate() if mode_key == "full" else None
-                eff_runner = None
-                im1k_runner = None
-                if mode_key in ("full", "dual_no_gate") and resolution.effnet_path is not None:
-                    _, eff_runner = _cached_effnet(str(resolution.effnet_path))
-                if mode_key == "full":
-                    im1k_runner = _cached_imagenet_gate()
-
-            with st.spinner("Menjalankan segmentasi dan klasifikasi kematangan pisang..."):
-                report = run_inference_pipeline(
-                    rgb_input,
-                    yolo_model,
-                    mode=mode_key,
-                    conf=conf_thres,
-                    iou=iou_thres,
-                    coco_bundle=coco_bundle,
-                    effnet_runner=eff_runner,
-                    imagenet_runner=im1k_runner,
-                )
-            st.session_state["last_report"] = report
-            st.session_state["last_run_sig"] = run_sig
-            st.session_state["last_source_name"] = source_name
-        except Exception as exc:
-            render_callout(
-                "Inferensi Gagal Dijalankan",
-                f"<p style='margin:0;'>Terjadi kendala saat menjalankan model: <code>{html.escape(str(exc))}</code>. "
-                "Periksa kecocokan bobot serta paket ultralytics/tensorflow pada environment.</p>",
-                variant="error",
-            )
-            return
-
-    report: InferenceReport | None = st.session_state.get("last_report")
-    if report is None:
-        return
-
-    if st.session_state.get("last_run_sig") != run_sig:
-        render_callout(
-            "Parameter atau Foto Berubah",
-            "<p style='margin:0;'>Klik tombol <strong>Analisis Kematangan Pisang</strong> untuk memperbarui hasil sesuai input atau parameter terbaru.</p>",
-            variant="warn",
-        )
-
+def _render_inference_report(report: InferenceReport, export_name: str) -> None:
     st.markdown("### Hasil Deteksi & Perbandingan Model")
     if report.vis_effnet is not None:
         c_left, c_right = st.columns(2, gap="medium")
@@ -552,13 +439,292 @@ def _render_detection_tab(
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
     combined_png = _encode_png_bytes(_compose_side_by_side(report.vis_yolo, report.vis_effnet))
-    export_name = st.session_state.get("last_source_name", source_name)
     st.download_button(
         label="Unduh Gambar Hasil Anotasi (PNG)",
         data=combined_png,
         file_name=f"hasil_pisang_{Path(export_name).stem}.png",
         mime="image/png",
     )
+
+
+def _render_live_camera_panel(
+    resolution: WeightResolution,
+    conf_thres: float,
+    iou_thres: float,
+) -> None:
+    webrtc_ok, import_err = check_webrtc_available()
+    if not webrtc_ok:
+        render_callout(
+            "Pustaka Kamera Real-Time Belum Terpasang",
+            f"<p style='margin:0;'>Pasang dependensi <code>streamlit-webrtc</code> dan <code>av</code> "
+            f"(<code>pip install -r requirements.txt</code>) untuk mengaktifkan streaming video live. "
+            f"Detail: <code>{html.escape(import_err or '')}</code></p>",
+            variant="error",
+        )
+        return
+
+    col_m, col_c = st.columns(2, gap="medium")
+    with col_m:
+        live_mode_label = st.selectbox(
+            "Mode Inferensi Kamera Real-Time",
+            options=list(LIVE_MODE_OPTIONS.keys()),
+            index=0,
+            key="live_mode_select",
+            help="YOLO26s-seg Live paling ringan dan responsif untuk CPU Streamlit Community Cloud.",
+        )
+    with col_c:
+        facing_label = st.selectbox(
+            "Pilihan Kamera",
+            options=list(CAMERA_FACING_OPTIONS.keys()),
+            index=0,
+            key="live_camera_facing_select",
+        )
+
+    live_mode = LIVE_MODE_OPTIONS[live_mode_label]
+    facing_mode = CAMERA_FACING_OPTIONS[facing_label]
+
+    missing: list[str] = []
+    if resolution.yolo_path is None:
+        missing.append("best.pt")
+    if live_mode in ("full", "dual_no_gate") and resolution.effnet_path is None:
+        missing.append("tf_efficientnetb0_5cls_v3_best.keras")
+    if missing:
+        _render_missing_weights_notice(missing)
+        return
+
+    try:
+        with st.spinner("Menyiapkan model untuk deteksi kamera real-time..."):
+            yolo_model = _cached_yolo(str(resolution.yolo_path))
+            coco_bundle = _cached_coco_gate() if live_mode == "full" else None
+            eff_runner = None
+            im1k_runner = None
+            if live_mode in ("full", "dual_no_gate") and resolution.effnet_path is not None:
+                _, eff_runner = _cached_effnet(str(resolution.effnet_path))
+            if live_mode == "full":
+                im1k_runner = _cached_imagenet_gate()
+    except Exception as exc:
+        render_callout(
+            "Gagal Memuat Model Live",
+            f"<p style='margin:0;'>Kendala saat menyiapkan model kamera real-time: <code>{html.escape(str(exc))}</code>.</p>",
+            variant="error",
+        )
+        return
+
+    processor: LiveBananaProcessor | None = st.session_state.get("live_banana_processor")
+    if processor is None:
+        processor = LiveBananaProcessor()
+        st.session_state["live_banana_processor"] = processor
+
+    processor.update_config(
+        yolo_model=yolo_model,
+        mode=live_mode,
+        conf=conf_thres,
+        iou=iou_thres,
+        coco_bundle=coco_bundle,
+        effnet_runner=eff_runner,
+        imagenet_runner=im1k_runner,
+    )
+
+    render_callout(
+        "Panduan Kamera Real-Time (Tanpa Tombol Jepret)",
+        """
+        <p style="margin:0;">
+          Klik tombol <strong>START</strong> di bawah lalu izinkan akses kamera browser. Kotak deteksi, kontur masker,
+          dan label fase pisang akan langsung muncul di video secara otomatis.
+          Slider <em>Confidence</em> dan <em>IoU</em> di sidebar kiri dapat digeser saat kamera aktif.
+          Jika jaringan WiFi kampus memblokir aliran WebRTC, gunakan pilihan <strong>Ambil 1 Foto Kamera</strong>.
+        </p>
+        """,
+    )
+
+    from streamlit_webrtc import WebRtcMode, webrtc_streamer
+
+    webrtc_streamer(
+        key=f"banana-live-{facing_mode}",
+        mode=WebRtcMode.SENDRECV,
+        rtc_configuration=build_rtc_configuration(getattr(st, "secrets", None)),
+        media_stream_constraints=build_media_constraints(facing_mode),
+        video_frame_callback=processor.video_frame_callback,
+        async_processing=True,
+    )
+
+    latest_report, live_err, frame_count = processor.get_snapshot()
+    if live_err:
+        render_callout(
+            "Kendala Pemrosesan Frame Live",
+            f"<p style='margin:0;'><code>{html.escape(live_err)}</code></p>",
+            variant="error",
+        )
+
+    col_btn, col_stat = st.columns([1.2, 1.0], gap="medium")
+    with col_btn:
+        capture_live = st.button(
+            "Simpan Frame Terakhir ke Hasil & Audit Grad-CAM",
+            type="primary",
+            use_container_width=True,
+        )
+    with col_stat:
+        st.caption(
+            f"Frame terproses pada sesi kamera ini: {frame_count}. "
+            "Simpan satu frame kapan saja untuk melihat tabel objek dan membuka audit Grad-CAM di Tab 2."
+        )
+
+    if capture_live:
+        if latest_report is None:
+            render_callout(
+                "Belum Ada Frame Kamera Terproses",
+                "<p style='margin:0;'>Klik tombol <strong>START</strong> pada layar kamera di atas dan tunggu video muncul sebelum menyimpan frame.</p>",
+                variant="warn",
+            )
+        else:
+            st.session_state["last_report"] = latest_report
+            st.session_state["last_run_sig"] = "live_snapshot"
+            st.session_state["last_source_name"] = "kamera_realtime.png"
+
+    if st.session_state.get("last_run_sig") == "live_snapshot":
+        saved_report: InferenceReport | None = st.session_state.get("last_report")
+        if saved_report is not None:
+            _render_inference_report(saved_report, "kamera_realtime.png")
+
+
+def _render_detection_tab(
+    resolution: WeightResolution,
+    mode_key: str,
+    conf_thres: float,
+    iou_thres: float,
+) -> None:
+    source_choice = st.radio(
+        "Pilih Sumber Citra",
+        options=["Unggah Foto", "Ambil 1 Foto Kamera", "Kamera Real-Time (Live)"],
+        horizontal=True,
+        key="input_source_radio",
+    )
+
+    if source_choice == "Kamera Real-Time (Live)":
+        _render_live_camera_panel(resolution, conf_thres, iou_thres)
+        return
+
+    missing: list[str] = []
+    if resolution.yolo_path is None:
+        missing.append("best.pt")
+    if mode_key in ("full", "dual_no_gate") and resolution.effnet_path is None:
+        missing.append("tf_efficientnetb0_5cls_v3_best.keras")
+
+    if missing:
+        _render_missing_weights_notice(missing)
+
+    raw_bytes: bytes | None = None
+    source_name = "kamera_pisang.png"
+    if source_choice == "Unggah Foto":
+        uploaded = st.file_uploader(
+            "Unggah foto buah atau sisir pisang (JPG, PNG, WEBP)",
+            type=["jpg", "jpeg", "png", "webp"],
+            key="banana_photo_uploader",
+        )
+        if uploaded is not None:
+            raw_bytes = uploaded.getvalue()
+            source_name = uploaded.name
+    else:
+        cam_photo = st.camera_input(
+            "Arahkan kamera ke buah pisang dengan pencahayaan terang",
+            key="banana_camera_input",
+        )
+        if cam_photo is not None:
+            raw_bytes = cam_photo.getvalue()
+            source_name = "tangkapan_kamera.png"
+
+    if raw_bytes is None:
+        render_callout(
+            "Belum Ada Foto yang Dipilih",
+            """
+            <p style="margin:0;">
+              Unggah foto pisang, ambil 1 foto dari kamera, atau pilih <strong>Kamera Real-Time (Live)</strong>
+              untuk deteksi langsung tanpa tombol jepret.
+              Untuk hasil terbaik, gunakan pencahayaan ruangan atau siang hari yang merata dan hindari memotret ulang layar ponsel.
+            </p>
+            """,
+        )
+        return
+
+    try:
+        rgb_input = _decode_image_rgb(raw_bytes)
+    except ValueError as exc:
+        render_callout("Gagal Membaca Gambar", f"<p style='margin:0;'>{html.escape(str(exc))}</p>", variant="error")
+        return
+
+    col_prev, col_act = st.columns([1.4, 1.0], gap="large")
+    with col_prev:
+        st.image(
+            rgb_input,
+            caption=f"Citra Input: {source_name} ({rgb_input.shape[1]} x {rgb_input.shape[0]} px)",
+            use_container_width=True,
+        )
+    with col_act:
+        st.markdown("#### Siap Dianalisis")
+        st.write(
+            f"Mode aktif: **{next(k for k, v in MODE_OPTIONS.items() if v == mode_key)}** "
+            f"(Confidence `{conf_thres:.2f}`, IoU `{iou_thres:.2f}`)."
+        )
+        run_clicked = st.button(
+            "Analisis Kematangan Pisang",
+            type="primary",
+            disabled=bool(missing),
+            use_container_width=True,
+        )
+        if missing:
+            st.caption("Tombol aktif setelah file bobot yang dibutuhkan tersedia di sidebar.")
+
+    image_sig = hashlib.sha256(raw_bytes).hexdigest()[:16]
+    run_sig = f"{image_sig}:{mode_key}:{conf_thres:.2f}:{iou_thres:.2f}"
+
+    if run_clicked and not missing and resolution.yolo_path is not None:
+        try:
+            with st.spinner("Memuat model terlatih ke memori (cache)..."):
+                yolo_model = _cached_yolo(str(resolution.yolo_path))
+                coco_bundle = _cached_coco_gate() if mode_key == "full" else None
+                eff_runner = None
+                im1k_runner = None
+                if mode_key in ("full", "dual_no_gate") and resolution.effnet_path is not None:
+                    _, eff_runner = _cached_effnet(str(resolution.effnet_path))
+                if mode_key == "full":
+                    im1k_runner = _cached_imagenet_gate()
+
+            with st.spinner("Menjalankan segmentasi dan klasifikasi kematangan pisang..."):
+                report = run_inference_pipeline(
+                    rgb_input,
+                    yolo_model,
+                    mode=mode_key,
+                    conf=conf_thres,
+                    iou=iou_thres,
+                    coco_bundle=coco_bundle,
+                    effnet_runner=eff_runner,
+                    imagenet_runner=im1k_runner,
+                )
+            st.session_state["last_report"] = report
+            st.session_state["last_run_sig"] = run_sig
+            st.session_state["last_source_name"] = source_name
+        except Exception as exc:
+            render_callout(
+                "Inferensi Gagal Dijalankan",
+                f"<p style='margin:0;'>Terjadi kendala saat menjalankan model: <code>{html.escape(str(exc))}</code>. "
+                "Periksa kecocokan bobot serta paket ultralytics/tensorflow pada environment.</p>",
+                variant="error",
+            )
+            return
+
+    report: InferenceReport | None = st.session_state.get("last_report")
+    if report is None:
+        return
+
+    if st.session_state.get("last_run_sig") != run_sig:
+        render_callout(
+            "Parameter atau Foto Berubah",
+            "<p style='margin:0;'>Klik tombol <strong>Analisis Kematangan Pisang</strong> untuk memperbarui hasil sesuai input atau parameter terbaru.</p>",
+            variant="warn",
+        )
+
+    export_name = st.session_state.get("last_source_name", source_name)
+    _render_inference_report(report, export_name)
 
 
 def _render_gradcam_tab(resolution: WeightResolution) -> None:

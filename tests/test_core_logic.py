@@ -30,6 +30,13 @@ from src.inference import (
     letterbox_square,
     prep_crop_shape,
 )
+from src.live_camera import (
+    DEFAULT_STUN_URLS,
+    LiveBananaProcessor,
+    build_media_constraints,
+    build_rtc_configuration,
+    downscale_rgb_frame,
+)
 from src.weights import download_weight_from_source, extract_gdrive_id, resolve_local_weights
 
 
@@ -183,6 +190,50 @@ class TestOpenSetGatesAndPreprocessing(unittest.TestCase):
         out = letterbox_square(rect, size=224)
         self.assertEqual(out.shape, (224, 224, 3))
         self.assertTrue(np.all(out[0, 0] == 114))
+
+
+class TestLiveCameraUtilities(unittest.TestCase):
+    def test_rtc_configuration_default_and_turn_override(self) -> None:
+        cfg_default = build_rtc_configuration({})
+        self.assertEqual(len(cfg_default["iceServers"]), 1)
+        self.assertEqual(cfg_default["iceServers"][0]["urls"], DEFAULT_STUN_URLS)
+
+        cfg_turn = build_rtc_configuration(
+            {
+                "WEBRTC_TURN_URL": "turn:turn.example.com:3478",
+                "WEBRTC_TURN_USERNAME": "demo",
+                "WEBRTC_TURN_CREDENTIAL": "secret",
+            }
+        )
+        self.assertEqual(len(cfg_turn["iceServers"]), 2)
+        self.assertEqual(cfg_turn["iceServers"][1]["username"], "demo")
+
+    def test_media_constraints_facing_mode_sanitization(self) -> None:
+        back = build_media_constraints("environment")
+        front = build_media_constraints("user")
+        fallback = build_media_constraints("invalid")
+        self.assertEqual(back["video"]["facingMode"]["ideal"], "environment")
+        self.assertEqual(front["video"]["facingMode"]["ideal"], "user")
+        self.assertEqual(fallback["video"]["facingMode"]["ideal"], "environment")
+        self.assertFalse(back["audio"])
+
+    def test_downscale_rgb_frame_caps_width_at_640(self) -> None:
+        wide = np.zeros((720, 1280, 3), dtype=np.uint8)
+        small = downscale_rgb_frame(wide, max_width=640)
+        self.assertEqual(small.shape, (360, 640, 3))
+
+        already_small = np.zeros((240, 320, 3), dtype=np.uint8)
+        self.assertEqual(downscale_rgb_frame(already_small, max_width=640).shape, (240, 320, 3))
+
+    def test_live_processor_returns_raw_frame_when_unconfigured(self) -> None:
+        proc = LiveBananaProcessor()
+        frame = np.full((120, 160, 3), 80, dtype=np.uint8)
+        out = proc.process_rgb_array(frame)
+        self.assertEqual(out.shape, frame.shape)
+        rep, err, count = proc.get_snapshot()
+        self.assertIsNone(rep)
+        self.assertIsNone(err)
+        self.assertEqual(count, 0)
 
 
 if __name__ == "__main__":

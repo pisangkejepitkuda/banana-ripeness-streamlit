@@ -200,11 +200,17 @@ textarea:focus-visible,
   padding: 1rem;
 }
 
-[data-testid="stImage"] img {
+[data-testid="stImage"] img,
+video {
   border-radius: var(--radius-frame);
   border: 1.5px solid var(--border-soft);
   max-width: 100%;
   height: auto;
+}
+
+iframe[title*="streamlit_webrtc"] {
+  max-width: 100%;
+  border-radius: var(--radius-frame);
 }
 
 [data-testid="stDataFrame"] {
