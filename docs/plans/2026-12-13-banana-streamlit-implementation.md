@@ -95,7 +95,7 @@
    - Aturan responsif tiga rentang lebar (ponsel `< 640px`, tablet `640px-1024px`, desktop `> 1024px`) tanpa horizontal overflow.
    - Dukungan `@media (prefers-reduced-motion: reduce)`.
 2. Buat SVG vektor pisang botani custom (`BANANA_EMBLEM_SVG`) dengan `aria-hidden="true"` untuk header utama.
-3. Buat komponen HTML bersih (`render_hero_header()`, `render_ripeness_legend()`, `render_status_banner()`, `render_empty_weights_card()`, `render_detection_summary_cards()`) bebas em dash (`—`) dan bebas emoji dekoratif.
+3. Buat komponen HTML bersih (`render_hero_header()`, `render_ripeness_legend()`, `render_weight_status_row()`, `render_callout()`, `render_metric_cards()`, `render_phase_counts_strip()`) bebas em dash (U+2014) dan bebas emoji dekoratif.
 
 ---
 
@@ -124,6 +124,6 @@
 - Update: `docs/plans/task.md`
 
 **Steps:**
-1. Jalankan pemeriksaan statis & pengujian: cek syntax/linting, jalankan `pytest`/`unittest` (atau verifikasi yang tersedia di environment), cek tidak ada em dash (`—`), tidak ada emoji dekoratif, tidak ada buzzword AI, tidak ada komentar AI-slop, dan seluruh pairing warna memenuhi WCAG AA.
+1. Jalankan pemeriksaan statis & pengujian: cek syntax/linting, jalankan `pytest`/`unittest` (atau verifikasi yang tersedia di environment), cek tidak ada em dash (U+2014), tidak ada emoji dekoratif, tidak ada buzzword AI, tidak ada komentar AI-slop, dan seluruh pairing warna memenuhi WCAG AA.
 2. Periksa jika Python + Streamlit tersedia untuk menjalankan `streamlit run app.py` dan verifikasi klik elemen di browser. Jika Python belum terpasang di mesin ini, laporkan secara jujur dan sertakan verifikasi berbasis inspeksi kode dan pemeriksaan statis yang telah dijalankan (R-35 & `verification-before-completion`).
 3. Commit final dan tampilkan laporan *Antislop Delivery Gate* lengkap (4 blok).
