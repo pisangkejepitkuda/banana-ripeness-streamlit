@@ -1,0 +1,143 @@
+"""Unit test untuk logika inti Open-Set Gate, crop 224x224, resolver bobot, dan data benchmark."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from src.benchmark_data import (
+    ABLATION_ROWS,
+    BIO_ORDER,
+    CLASS_DISTRIBUTION_ROWS,
+    CLASS_NAMES,
+    DATASET_AUDIT,
+    EFF_CLASSES,
+    ORDINAL_ERROR_ROWS,
+    PER_CLASS_F1,
+    get_benchmark_dataframes,
+)
+from src.inference import (
+    IM_BANANA_IDX,
+    IM_COMPETE_IDS,
+    box_metrics,
+    coco_ban_match,
+    imgnet_gate_ok,
+    letterbox_square,
+    prep_crop_shape,
+)
+from src.weights import extract_gdrive_id, resolve_local_weights
+
+
+class TestBenchmarkData(unittest.TestCase):
+    def test_polygon_totals_match_audit(self) -> None:
+        total = sum(int(row["Poligon"]) for row in CLASS_DISTRIBUTION_ROWS)
+        self.assertEqual(total, DATASET_AUDIT["total_polygons"])
+        self.assertEqual(len(CLASS_NAMES), 4)
+        self.assertEqual(len(EFF_CLASSES), 5)
+
+    def test_all_bio_phases_present_in_f1(self) -> None:
+        for phase in BIO_ORDER:
+            self.assertIn(phase, PER_CLASS_F1)
+            self.assertGreater(PER_CLASS_F1[phase]["YOLO26s-seg"], 0.0)
+            self.assertGreater(PER_CLASS_F1[phase]["TF-EfficientNetB0"], 0.0)
+
+    def test_dataframes_non_empty(self) -> None:
+        dfs = get_benchmark_dataframes()
+        self.assertEqual(len(dfs["ablation"]), len(ABLATION_ROWS))
+        self.assertEqual(len(dfs["ordinal"]), len(ORDINAL_ERROR_ROWS))
+        self.assertEqual(len(dfs["members"]), 5)
+
+
+class TestWeightResolver(unittest.TestCase):
+    def test_extract_gdrive_id_variants(self) -> None:
+        sample_id = "1K_Yh21gl62RacHuJaCvV7mVxXf5i0eIt"
+        self.assertEqual(extract_gdrive_id(sample_id), sample_id)
+        self.assertEqual(
+            extract_gdrive_id(f"https://drive.google.com/file/d/{sample_id}/view?usp=sharing"),
+            sample_id,
+        )
+        self.assertEqual(
+            extract_gdrive_id(f"https://drive.google.com/open?id={sample_id}"),
+            sample_id,
+        )
+        self.assertIsNone(extract_gdrive_id("https://example.com/model.pt"))
+        self.assertIsNone(extract_gdrive_id(""))
+
+    def test_resolve_local_weights_rejects_html_and_accepts_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            weights_dir = root / "weights"
+            weights_dir.mkdir(parents=True, exist_ok=True)
+
+            # File HTML palsu harus ditolak meskipun ukurannya besar.
+            fake_html = weights_dir / "best.pt"
+            fake_html.write_bytes(b"<!DOCTYPE html>" + b"x" * 150_000)
+            res_invalid = resolve_local_weights(root)
+            self.assertIsNone(res_invalid.yolo_path)
+
+            # File biner >= 100KB harus ditemukan.
+            fake_html.write_bytes(b"\x80\x04\x95" + b"\x00" * 150_000)
+            eff_file = weights_dir / "tf_efficientnetb0_5cls_v3_best.keras"
+            eff_file.write_bytes(b"PK\x03\x04" + b"\x00" * 150_000)
+            res_valid = resolve_local_weights(root)
+            self.assertEqual(res_valid.yolo_path, fake_html)
+            self.assertEqual(res_valid.effnet_path, eff_file)
+
+
+class TestOpenSetGatesAndPreprocessing(unittest.TestCase):
+    def test_box_metrics_exact_overlap(self) -> None:
+        b = np.array([10.0, 20.0, 110.0, 120.0])
+        ioa, iou, ratio = box_metrics(b, b)
+        self.assertAlmostEqual(ioa, 1.0, places=5)
+        self.assertAlmostEqual(iou, 1.0, places=5)
+        self.assertAlmostEqual(ratio, 1.0, places=5)
+
+    def test_coco_gate_accepts_matching_banana_and_blocks_competitor(self) -> None:
+        box = np.array([10.0, 10.0, 110.0, 60.0])
+        cb_ban = np.array([[12.0, 10.0, 108.0, 58.0]])
+        cc_ban = np.array([0.60])
+        empty_b, empty_c = np.zeros((0, 4)), np.zeros((0,))
+        self.assertTrue(coco_ban_match(box, "Ripe", 0.72, 2.0, cb_ban, cc_ban, empty_b, empty_c))
+
+        cb_oth = np.array([[10.0, 10.0, 110.0, 60.0]])
+        cc_oth = np.array([0.85])
+        self.assertFalse(coco_ban_match(box, "Ripe", 0.72, 2.0, cb_ban, cc_ban, cb_oth, cc_oth))
+
+    def test_coco_gate_preserves_dark_overripe_elongated_banana(self) -> None:
+        box = np.array([10.0, 10.0, 150.0, 60.0])
+        empty_b, empty_c = np.zeros((0, 4)), np.zeros((0,))
+        self.assertTrue(coco_ban_match(box, "Overripe", 0.65, 2.4, empty_b, empty_c, empty_b, empty_c))
+        self.assertFalse(coco_ban_match(box, "Ripe", 0.65, 2.4, empty_b, empty_c, empty_b, empty_c))
+
+    def test_imagenet_gate_accepts_banana_and_rejects_competitor(self) -> None:
+        im_ok = np.full(1000, 1e-5, dtype=np.float32)
+        im_ok[IM_BANANA_IDX] = 0.42
+        self.assertTrue(imgnet_gate_ok("Ripe", 0.94, 2.1, im_ok, im_ok))
+
+        im_orange = np.full(1000, 1e-5, dtype=np.float32)
+        im_orange[IM_COMPETE_IDS[0]] = 0.85
+        im_orange[IM_BANANA_IDX] = 0.001
+        self.assertFalse(imgnet_gate_ok("Ripe", 0.94, 2.1, im_orange, im_orange))
+        self.assertFalse(imgnet_gate_ok("Non-Banana", 0.15, 2.1, im_ok, im_ok))
+
+    def test_prep_crop_shape_returns_224_with_gray_padding(self) -> None:
+        rgb = np.full((200, 300, 3), 240, dtype=np.uint8)
+        poly = np.array([[50, 60], [220, 60], [220, 120], [50, 120]], dtype=np.float32)
+        crop, elongation = prep_crop_shape(rgb, np.array([40, 50, 230, 130]), poly)
+        self.assertEqual(crop.shape, (224, 224, 3))
+        self.assertGreater(elongation, 2.0)
+        # Sudut kanvas letterbox harus abu-abu 114 sesuai kontrak notebook.
+        self.assertTrue(np.all(crop[0, 0] == 114))
+
+    def test_letterbox_square_handles_rectangular_input(self) -> None:
+        rect = np.full((80, 160, 3), 200, dtype=np.uint8)
+        out = letterbox_square(rect, size=224)
+        self.assertEqual(out.shape, (224, 224, 3))
+        self.assertTrue(np.all(out[0, 0] == 114))
+
+
+if __name__ == "__main__":
+    unittest.main()
